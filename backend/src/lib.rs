@@ -384,6 +384,15 @@ impl Alarms {
             other => return Err(format!("unknown tool: {other}")),
         }?;
         ctx.info(&format!("tool {name}"));
+        // Mutating tools change the stored list outside the settings section's
+        // own request path, so push the same event the scheduler emits to keep
+        // every open UI in sync.
+        if matches!(
+            name,
+            "alarm_create" | "alarm_update" | "alarm_delete" | "alarm_toggle"
+        ) {
+            ctx.emit("alarms-changed", &Value::Null);
+        }
         // Tool results cross back as JSON strings (the chat loop stringifies
         // tool content); keep that contract explicit.
         Ok(Value::String(result))
