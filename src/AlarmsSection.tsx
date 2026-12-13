@@ -4,15 +4,20 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { PluginContext } from "@companion-lab/plugin";
 import { useAlarms, type AlarmsApi } from "./backend";
+import { createPortal } from "./portal";
+import { injectModalStyles } from "./modal-styles";
 import {
   WEEKDAYS,
   emptyAlarm,
   weekdaySet,
   toggleWeekday,
   timeLabel,
+  weekdaysLabel,
   fireLabel,
   type Alarm,
 } from "./alarms";
+
+injectModalStyles();
 
 type Ampm = "AM" | "PM";
 
@@ -94,7 +99,11 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
       if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        // Close just the popover: the modal behind it stays open.
+        e.stopPropagation();
+        setOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -172,6 +181,7 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
       <div style={{ position: "relative" }}>
         <TextInput
           aria-label="Time"
+          autoFocus
           placeholder={placeholder ?? "HH:MM"}
           value={text}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setText(e.target.value)}
@@ -179,7 +189,16 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
           onKeyDown={(e: React.KeyboardEvent) => {
             if (e.key === "Enter") (e.target as HTMLInputElement).blur();
           }}
-          style={{ width: "100%", paddingRight: 34, ...(bad ? { borderColor: "var(--danger)" } : null) }}
+          style={{
+            width: "100%",
+            padding: "10px 40px 10px 12px",
+            textAlign: "center",
+            fontFamily: "var(--font-mono)",
+            fontSize: 20,
+            fontWeight: 600,
+            letterSpacing: "0.06em",
+            ...(bad ? { borderColor: "var(--danger)" } : null),
+          }}
         />
         <button
           type="button"
@@ -188,18 +207,18 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
           onClick={() => setOpen((v) => !v)}
           style={{
             position: "absolute",
-            right: 4,
+            right: 6,
             top: "50%",
             transform: "translateY(-50%)",
             background: "none",
             border: "none",
             cursor: "pointer",
             opacity: 0.55,
-            padding: 6,
+            padding: 8,
             color: "inherit",
           }}
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
             <circle cx="12" cy="12" r="9" />
             <path d="M12 7v5l3 2" />
           </svg>
@@ -215,15 +234,17 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
             zIndex: 20,
             marginTop: 4,
             padding: "16px 16px 10px",
-            background: "var(--bg-input)",
+            background: "#0d0821",
             border: "1px solid var(--border-subtle)",
             borderRadius: "var(--radius-md)",
+            boxShadow: "0 18px 40px rgba(0, 0, 0, 0.55)",
           }}
         >
           <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 12, color: "var(--text-secondary)" }}>Enter time</div>
           <div style={{ display: "flex", gap: 8, alignItems: "stretch" }}>
             <TextInput
               aria-label="Hour"
+              className="alarms-clock-box"
               inputMode="numeric"
               list={hourListId}
               value={hourText}
@@ -246,6 +267,7 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
             <div aria-hidden="true" style={{ alignSelf: "center", fontSize: 30, fontWeight: 700, opacity: 0.7 }}>:</div>
             <TextInput
               aria-label="Minute"
+              className="alarms-clock-box"
               inputMode="numeric"
               list={minuteListId}
               value={minuteText}
@@ -310,9 +332,9 @@ function TimePicker({ ui, hour, minute, onChange, onClear, placeholder }: {
   );
 }
 
-function AlarmEditor({ ui, api, initial, onSave, onClose }: {
+function AlarmModal({ ui, title, initial, onSave, onClose }: {
   ui: PluginContext["ui"];
-  api: AlarmsApi;
+  title: string;
   initial: Alarm;
   onSave: (a: Alarm) => Promise<string | null>;
   onClose: () => void;
@@ -320,7 +342,13 @@ function AlarmEditor({ ui, api, initial, onSave, onClose }: {
   const [draft, setDraft] = useState<Alarm>({ ...initial });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { FormField, Button, TextInput } = ui;
+  const { Button, TextInput } = ui;
+  const titleId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
 
   const commit = async () => {
     setSaving(true);
@@ -330,83 +358,172 @@ function AlarmEditor({ ui, api, initial, onSave, onClose }: {
     else onClose();
   };
 
-  return (
-    <div className="item-row" style={{ display: "block", borderStyle: "dashed" }}>
-      <FormField label="Time" hint='Type it ("7:30 pm", "07:30") or use the clock. 12h or 24h.'>
-        <TimePicker
-          ui={ui}
-          hour={draft.hour}
-          minute={draft.minute}
-          onChange={(hour, minute) => setDraft({ ...draft, hour, minute })}
-        />
-      </FormField>
-      <div className="st-field">
-        <span className="st-field-label">Repeat</span>
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-          {WEEKDAYS.map((name, d) => (
-            <button
-              key={name}
-              type="button"
-              className={weekdaySet(draft.weekdays, d) ? "chip chip-active" : "chip"}
-              style={{ padding: "4px 8px" }}
-              onClick={() => setDraft({ ...draft, weekdays: toggleWeekday(draft.weekdays, d) })}
-            >
-              {name}
-            </button>
-          ))}
-        </div>
-        <span className="st-field-hint">No days = one-time alarm</span>
-      </div>
-      <FormField label="Label">
-        <TextInput
-          value={draft.label}
-          maxLength={60}
-          placeholder="e.g. Morning standup"
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, label: e.target.value })}
-        />
-      </FormField>
-      <FormField
-        label="Sound"
-        hint="Loop repeats the message until you stop or snooze it."
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !savingRef.current) closeRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  /** Keep Tab inside the dialog. */
+  const trapTab = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Tab") return;
+    const focusable = cardRef.current?.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!focusable?.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+
+  return createPortal(
+    <div
+      className="modal-overlay"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+    >
+      <div
+        ref={cardRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="modal-card alarms-sheet"
+        onKeyDown={trapTab}
       >
-        <div style={{ display: "flex", gap: 8 }}>
-          <Button
-            variant={!draft.loop_sound ? "primary" : "secondary"}
-            onClick={() => setDraft({ ...draft, loop_sound: false })}
-            style={{ padding: "5px 12px", fontSize: 11 }}
+        <header className="alarms-sheet-head">
+          <div className="alarms-sheet-heading">
+            <span className="alarms-sheet-icon">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="13" r="8" />
+                <path d="M12 9v4l2.5 1.5" />
+                <path d="M5 3 2 6" />
+                <path d="m19 3 3 3" />
+              </svg>
+            </span>
+            <div className="alarms-sheet-titles">
+              <h2 id={titleId} className="alarms-sheet-title">{title}</h2>
+              <p className="alarms-sheet-sub">
+                {weekdaysLabel(draft.weekdays)} · {format12h(draft.hour, draft.minute)}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="modal-x"
+            aria-label="Close"
+            disabled={saving}
+            onClick={onClose}
           >
-            Once
-          </Button>
-          <Button
-            variant={draft.loop_sound ? "primary" : "secondary"}
-            onClick={() => setDraft({ ...draft, loop_sound: true })}
-            style={{ padding: "5px 12px", fontSize: 11 }}
-          >
-            Loop
-          </Button>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </header>
+
+        <div className="alarms-sheet-body">
+          <div className="alarms-field">
+            <span className="alarms-label">Time</span>
+            <TimePicker
+              ui={ui}
+              hour={draft.hour}
+              minute={draft.minute}
+              onChange={(hour, minute) => setDraft({ ...draft, hour, minute })}
+            />
+            <span className="alarms-hint">
+              Type it ("7:30 pm", "07:30") or use the clock. 12h or 24h.
+            </span>
+          </div>
+
+          <div className="alarms-field">
+            <div className="alarms-labelrow">
+              <span className="alarms-label">Repeat</span>
+              <span className="alarms-summary">{weekdaysLabel(draft.weekdays)}</span>
+            </div>
+            <div className="alarms-days">
+              {WEEKDAYS.map((name, d) => (
+                <button
+                  key={name}
+                  type="button"
+                  className="alarms-day"
+                  aria-pressed={weekdaySet(draft.weekdays, d)}
+                  title={name}
+                  onClick={() => setDraft({ ...draft, weekdays: toggleWeekday(draft.weekdays, d) })}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <span className="alarms-hint">No days = one-time alarm</span>
+          </div>
+
+          <div className="alarms-field">
+            <span className="alarms-label">Label</span>
+            <TextInput
+              value={draft.label}
+              maxLength={60}
+              placeholder="e.g. Morning standup"
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, label: e.target.value })}
+            />
+          </div>
+
+          <div className="alarms-field">
+            <span className="alarms-label">Sound</span>
+            <div className="alarms-sounds">
+              <button
+                type="button"
+                className="alarms-sound"
+                aria-pressed={!draft.loop_sound}
+                onClick={() => setDraft({ ...draft, loop_sound: false })}
+              >
+                <strong>Once</strong>
+                <span>Play it one time</span>
+              </button>
+              <button
+                type="button"
+                className="alarms-sound"
+                aria-pressed={draft.loop_sound}
+                onClick={() => setDraft({ ...draft, loop_sound: true })}
+              >
+                <strong>Loop</strong>
+                <span>Until stopped or snoozed</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="alarms-field">
+            <span className="alarms-label">Spoken message</span>
+            <TextInput
+              value={draft.message}
+              maxLength={280}
+              placeholder="e.g. Time to get up, standup in ten minutes"
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, message: e.target.value })}
+            />
+            <span className="alarms-hint">
+              Said out loud when the alarm fires. Empty = label only.
+            </span>
+          </div>
+
+          {error && <div className="error-banner">{error}</div>}
         </div>
-      </FormField>
-      <FormField
-        label="Spoken message"
-        hint="Said out loud when the alarm fires. Empty = label only."
-      >
-        <TextInput
-          value={draft.message}
-          maxLength={280}
-          placeholder="e.g. Time to get up, standup in ten minutes"
-          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDraft({ ...draft, message: e.target.value })}
-        />
-      </FormField>
-      {error && <div className="error-banner">{error}</div>}
-      <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-        <Button variant="primary" onClick={commit} disabled={saving} style={{ flex: 1 }}>
-          {saving ? "Saving..." : "Save alarm"}
-        </Button>
-        <Button variant="secondary" onClick={onClose}>
-          Cancel
-        </Button>
+
+        <footer className="alarms-sheet-foot">
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={commit} disabled={saving}>
+            {saving ? "Saving..." : "Save alarm"}
+          </Button>
+        </footer>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -498,39 +615,41 @@ export function AlarmsSection({ ctx }: { ctx: PluginContext }) {
       badge={alarms.length ? `${enabled}/${alarms.length} on` : undefined}
     >
       <div style={{ marginBottom: 10 }}>
-        {sorted.map((a) =>
-          editing && editing !== "new" && editing.id === a.id ? (
-            <AlarmEditor key={a.id} ui={ui} api={api} initial={a} onSave={save} onClose={() => setEditing(null)} />
-          ) : (
-            <AlarmRow
-              key={a.id}
-              ui={ui}
-              api={api}
-              a={a}
-              onEdit={() => setEditing(a)}
-              onDelete={() => setPendingDelete(a)}
-              onToggle={toggle}
-            />
-          ),
-        )}
-        {!sorted.length && !editing && (
+        {sorted.map((a) => (
+          <AlarmRow
+            key={a.id}
+            ui={ui}
+            api={api}
+            a={a}
+            onEdit={() => setEditing(a)}
+            onDelete={() => setPendingDelete(a)}
+            onToggle={toggle}
+          />
+        ))}
+        {!sorted.length && (
           <div className="item-meta" style={{ marginBottom: 8 }}>
             No alarms yet. Add one below — pick weekdays to repeat, or leave all off for a one-time alarm.
           </div>
         )}
       </div>
 
-      {editing === "new" ? (
-        <AlarmEditor ui={ui} api={api} initial={emptyAlarm()} onSave={save} onClose={() => setEditing(null)} />
-      ) : (
-        <Button
-          variant="primary"
-          onClick={() => setEditing("new")}
-          disabled={editing !== null}
-          style={{ width: "100%" }}
-        >
-          + Add alarm
-        </Button>
+      <Button
+        variant="primary"
+        onClick={() => setEditing("new")}
+        style={{ width: "100%" }}
+      >
+        + Add alarm
+      </Button>
+
+      {editing && (
+        <AlarmModal
+          key={editing === "new" ? "new" : editing.id}
+          ui={ui}
+          title={editing === "new" ? "New alarm" : "Edit alarm"}
+          initial={editing === "new" ? emptyAlarm() : editing}
+          onSave={save}
+          onClose={() => setEditing(null)}
+        />
       )}
 
       {error && <div className="error-banner">{error}</div>}
